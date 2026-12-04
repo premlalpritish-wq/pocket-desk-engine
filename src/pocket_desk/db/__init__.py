@@ -20,7 +20,6 @@ from .postgres_ddl import (
 from .session import (
     build_engine,
     build_session_factory,
-    create_asyncpg_pool,
     init_database,
 )
 
@@ -37,7 +36,6 @@ __all__ = [
     "SecCatalystFiling",
     "build_engine",
     "build_session_factory",
-    "create_asyncpg_pool",
     "ensure_postgres_artifacts",
     "init_database",
     "query_rolling_metrics",

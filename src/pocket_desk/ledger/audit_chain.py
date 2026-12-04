@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import re
@@ -10,25 +9,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from weakref import WeakKeyDictionary
 
 from sqlalchemy import asc, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from pocket_desk.db.models import AuditLedgerEntry, AuditLedgerHead
 
 GENESIS_ENTRY_SHA256 = "0" * 64
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
-_LOOP_LEDGER_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
-
-
-def _get_ledger_lock() -> asyncio.Lock:
-    loop = asyncio.get_running_loop()
-    lock = _LOOP_LEDGER_LOCKS.get(loop)
-    if lock is None:
-        lock = asyncio.Lock()
-        _LOOP_LEDGER_LOCKS[loop] = lock
-    return lock
 
 
 @dataclass(frozen=True)
@@ -94,6 +83,17 @@ async def _insert_audit_entry_locked(
 ) -> AuditLedgerEntry:
     bind = session.get_bind()
     is_postgres = bind is not None and bind.dialect.name == "postgresql"
+    if is_postgres:
+        await session.execute(
+            pg_insert(AuditLedgerHead)
+            .values(
+                ledger_id="main",
+                last_seq=0,
+                last_entry_sha256=GENESIS_ENTRY_SHA256,
+            )
+            .on_conflict_do_nothing(index_elements=["ledger_id"])
+        )
+
     stmt = select(AuditLedgerHead).where(AuditLedgerHead.ledger_id == "main")
     if is_postgres:
         stmt = stmt.with_for_update()
@@ -164,19 +164,18 @@ async def append_audit_entry(
     output_json: dict[str, Any],
 ) -> AuditLedgerEntry:
     """Append a single SHA-256 chained audit record inside an open transaction."""
-    async with _get_ledger_lock():
-        return await _insert_audit_entry_locked(
-            session,
-            cycle_id=cycle_id,
-            ticker=ticker,
-            actor=actor,
-            event_type=event_type,
-            phase_before=phase_before,
-            phase_after=phase_after,
-            guardrail_violation=guardrail_violation,
-            prompt_or_input_json=prompt_or_input_json,
-            output_json=output_json,
-        )
+    return await _insert_audit_entry_locked(
+        session,
+        cycle_id=cycle_id,
+        ticker=ticker,
+        actor=actor,
+        event_type=event_type,
+        phase_before=phase_before,
+        phase_after=phase_after,
+        guardrail_violation=guardrail_violation,
+        prompt_or_input_json=prompt_or_input_json,
+        output_json=output_json,
+    )
 
 
 async def append_audit_entry_atomic(
@@ -192,22 +191,21 @@ async def append_audit_entry_atomic(
     prompt_or_input_json: dict[str, Any],
     output_json: dict[str, Any],
 ) -> AuditLedgerEntry:
-    """Append an audit entry inside a lock-serialized full transaction commit boundary."""
-    async with _get_ledger_lock():
-        async with session_factory() as session:
-            async with session.begin():
-                return await _insert_audit_entry_locked(
-                    session,
-                    cycle_id=cycle_id,
-                    ticker=ticker,
-                    actor=actor,
-                    event_type=event_type,
-                    phase_before=phase_before,
-                    phase_after=phase_after,
-                    guardrail_violation=guardrail_violation,
-                    prompt_or_input_json=prompt_or_input_json,
-                    output_json=output_json,
-                )
+    """Append an audit entry inside its own transaction serialized by PostgreSQL FOR UPDATE."""
+    async with session_factory() as session:
+        async with session.begin():
+            return await _insert_audit_entry_locked(
+                session,
+                cycle_id=cycle_id,
+                ticker=ticker,
+                actor=actor,
+                event_type=event_type,
+                phase_before=phase_before,
+                phase_after=phase_after,
+                guardrail_violation=guardrail_violation,
+                prompt_or_input_json=prompt_or_input_json,
+                output_json=output_json,
+            )
 
 
 def verify_audit_chain(

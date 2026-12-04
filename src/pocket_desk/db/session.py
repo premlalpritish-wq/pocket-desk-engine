@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-import asyncpg
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -44,18 +41,6 @@ def build_engine(settings: Settings) -> AsyncEngine:
 def build_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     """Create an async session factory bound to the shared engine."""
     return async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
-
-
-async def create_asyncpg_pool(settings: Settings) -> asyncpg.Pool[Any] | None:
-    """Create a direct asyncpg connection pool when running against PostgreSQL."""
-    if not settings.is_postgres:
-        return None
-    return await asyncpg.create_pool(
-        dsn=settings.asyncpg_dsn,
-        min_size=2,
-        max_size=settings.db_pool_size,
-        command_timeout=30.0,
-    )
 
 
 async def init_database(

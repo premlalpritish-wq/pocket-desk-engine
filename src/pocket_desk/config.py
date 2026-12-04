@@ -79,10 +79,6 @@ class Settings(BaseSettings):
     def is_postgres(self) -> bool:
         return self.database_url.startswith("postgresql")
 
-    @property
-    def asyncpg_dsn(self) -> str:
-        return self.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
-
 
 def get_settings() -> Settings:
     return Settings()

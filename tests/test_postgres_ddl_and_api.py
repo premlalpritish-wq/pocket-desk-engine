@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import httpx
@@ -10,6 +11,8 @@ import pytest
 from sqlalchemy import text
 
 from pocket_desk.api import create_app
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 async def test_api_cycle_risk_webhook_and_parquet_export(db_bundle) -> None:
@@ -148,7 +151,7 @@ async def test_postgres_indexes_partitions_mv_and_immutability_trigger(db_bundle
         ).scalar_one()
         assert mv_count == 1
 
-    # Verify trigger blocks UPDATE/DELETE on audit_ledger
+    # Verify partitioned tick inserts via unified pool and trigger immutability on audit_ledger
     app = create_app(settings)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
@@ -158,6 +161,20 @@ async def test_postgres_indexes_partitions_mv_and_immutability_trigger(db_bundle
                 json={"tickers": ["AAPL"], "allow_live_network": False},
             )
 
+    async with engine.connect() as conn:
+        tick_count = (
+            await conn.execute(text("SELECT COUNT(*) FROM ohlcv_ticks_partitioned;"))
+        ).scalar_one()
+        assert int(tick_count) > 0
+
     with pytest.raises(Exception, match="immutable"):
         async with engine.begin() as conn:
             await conn.execute(text("DELETE FROM audit_ledger WHERE seq = 1;"))
+
+
+def test_ecs_task_definition_is_valid_json() -> None:
+    task_def_path = ROOT / "infra" / "aws" / "ecs-task-def.json"
+    doc = json.loads(task_def_path.read_text(encoding="utf-8"))
+    assert doc["family"] == "pocket-desk-engine"
+    names = {c["name"] for c in doc["containerDefinitions"]}
+    assert {"pocket-desk-api", "pocket-desk-worker"} <= names

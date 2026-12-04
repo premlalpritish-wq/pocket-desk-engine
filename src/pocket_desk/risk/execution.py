@@ -305,9 +305,10 @@ async def mark_to_market_and_settle_brackets(
     latest_prices: dict[str, float],
 ) -> list[dict[str, Any]]:
     """Mark open positions to latest prices and trigger simulated stop/target exits."""
-    portfolio = (
-        await session.execute(select(PortfolioState).where(PortfolioState.account_id == "primary"))
-    ).scalar_one()
+    stmt = select(PortfolioState).where(PortfolioState.account_id == "primary")
+    if settings.is_postgres:
+        stmt = stmt.with_for_update()
+    portfolio = (await session.execute(stmt)).scalar_one()
     positions = (
         (
             await session.execute(

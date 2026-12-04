@@ -8,9 +8,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-import asyncpg
 import httpx
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -263,23 +262,29 @@ async def _upsert_filings(
     return int(res.rowcount or 0)
 
 
-async def _copy_partitioned_ticks(
-    asyncpg_pool: asyncpg.Pool[Any] | None, bars: list[dict[str, Any]]
-) -> None:
+async def _copy_partitioned_ticks(engine: AsyncEngine, bars: list[dict[str, Any]]) -> None:
     """Write latest bar prints into the PostgreSQL range-partitioned tick archive table."""
-    if asyncpg_pool is None or not bars:
+    if not bars:
         return
     records = [
-        (b["ticker"], b["ts"], float(b["close"]), float(b["volume"]), b["source_provider"])
+        {
+            "ticker": b["ticker"],
+            "ts": b["ts"],
+            "price": float(b["close"]),
+            "size": float(b["volume"]),
+            "source": b["source_provider"],
+        }
         for b in bars
     ]
-    async with asyncpg_pool.acquire() as conn:
-        await conn.executemany(
-            """
-            INSERT INTO ohlcv_ticks_partitioned (ticker, ts, price, size, source)
-            VALUES ($1, $2, $3, $4, $5)
-            ON CONFLICT (ticker, ts) DO NOTHING;
-            """,
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO ohlcv_ticks_partitioned (ticker, ts, price, size, source)
+                VALUES (:ticker, :ts, :price, :size, :source)
+                ON CONFLICT (ticker, ts) DO NOTHING;
+                """
+            ),
             records,
         )
 
@@ -291,7 +296,6 @@ async def ingest_watchlist(
     *,
     tickers: list[str] | None = None,
     allow_live_network: bool = True,
-    asyncpg_pool: asyncpg.Pool[Any] | None = None,
 ) -> IngestionResult:
     """Ingest OHLCV bars, VIX/IV snapshots, and SEC filings across the watchlist."""
     selected = [asset for asset in WATCHLIST if tickers is None or asset.ticker in set(tickers)]
@@ -371,7 +375,7 @@ async def ingest_watchlist(
                     snapshots_created += 1
 
     if settings.is_postgres:
-        await _copy_partitioned_ticks(asyncpg_pool, all_bars_for_partition)
+        await _copy_partitioned_ticks(engine, all_bars_for_partition)
         await refresh_rolling_metrics_view(engine)
 
     return IngestionResult(

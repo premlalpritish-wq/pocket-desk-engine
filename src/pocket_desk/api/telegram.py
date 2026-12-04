@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import httpx
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -20,7 +18,6 @@ async def handle_telegram_command(
     engine: AsyncEngine,
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
-    asyncpg_pool: Any = None,
 ) -> str:
     """Parse and execute Telegram bot commands (/status, /scan, /theses, /risk, /verify)."""
     raw = text.strip()
@@ -34,7 +31,6 @@ async def handle_telegram_command(
             session_factory=session_factory,
             settings=settings,
             allow_live_network=True,
-            asyncpg_pool=asyncpg_pool,
         )
         return (
             f"Scan {summary.cycle_id} complete.\n"

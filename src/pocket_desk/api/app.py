@@ -27,7 +27,6 @@ from pocket_desk.db import (
     SecCatalystFiling,
     build_engine,
     build_session_factory,
-    create_asyncpg_pool,
     init_database,
     query_rolling_metrics,
 )
@@ -71,13 +70,11 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     async def lifespan(app_instance: FastAPI):
         engine = build_engine(settings)
         session_factory = build_session_factory(engine)
-        asyncpg_pool = await create_asyncpg_pool(settings)
         await init_database(engine, session_factory, settings)
 
         app_instance.state.settings = settings
         app_instance.state.engine = engine
         app_instance.state.session_factory = session_factory
-        app_instance.state.asyncpg_pool = asyncpg_pool
 
         async with session_factory() as session:
             bar_count = (
@@ -90,15 +87,12 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                     session_factory=session_factory,
                     settings=settings,
                     allow_live_network=True,
-                    asyncpg_pool=asyncpg_pool,
                 )
             except Exception as exc:
                 logger.warning("Startup bootstrap cycle warning: %s", exc)
 
         yield
 
-        if asyncpg_pool is not None:
-            await asyncpg_pool.close()
         await engine.dispose()
 
     app_instance = FastAPI(
@@ -448,7 +442,6 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             settings=request.app.state.settings,
             tickers=body.tickers,
             allow_live_network=body.allow_live_network,
-            asyncpg_pool=request.app.state.asyncpg_pool,
         )
         return {
             "cycle_id": summary.cycle_id,
@@ -518,11 +511,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         cfg: Settings = request.app.state.settings
         async with sf() as session:
             async with session.begin():
-                portfolio = (
-                    await session.execute(
-                        select(PortfolioState).where(PortfolioState.account_id == "primary")
-                    )
-                ).scalar_one()
+                stmt = select(PortfolioState).where(PortfolioState.account_id == "primary")
+                if cfg.is_postgres:
+                    stmt = stmt.with_for_update()
+                portfolio = (await session.execute(stmt)).scalar_one()
                 peak = max(float(portfolio.peak_equity), float(portfolio.total_equity), 1.0)
                 portfolio.peak_equity = peak
                 new_eq = round(peak * (1.0 - body.drawdown_pct), 2)
@@ -567,11 +559,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         cfg: Settings = request.app.state.settings
         async with sf() as session:
             async with session.begin():
-                portfolio = (
-                    await session.execute(
-                        select(PortfolioState).where(PortfolioState.account_id == "primary")
-                    )
-                ).scalar_one()
+                stmt = select(PortfolioState).where(PortfolioState.account_id == "primary")
+                if cfg.is_postgres:
+                    stmt = stmt.with_for_update()
+                portfolio = (await session.execute(stmt)).scalar_one()
                 positions = (
                     (
                         await session.execute(
@@ -694,7 +685,6 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             engine=request.app.state.engine,
             session_factory=request.app.state.session_factory,
             settings=cfg,
-            asyncpg_pool=request.app.state.asyncpg_pool,
         )
         if chat_id is not None and cfg.telegram_bot_token:
             await send_telegram_reply(cfg.telegram_bot_token, chat_id, reply_text)

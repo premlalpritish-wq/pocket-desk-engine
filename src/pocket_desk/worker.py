@@ -8,7 +8,7 @@ import signal
 from contextlib import suppress
 
 from pocket_desk.config import get_settings
-from pocket_desk.db import build_engine, build_session_factory, create_asyncpg_pool, init_database
+from pocket_desk.db import build_engine, build_session_factory, init_database
 from pocket_desk.ledger import export_daily_snapshots
 from pocket_desk.orchestrator import run_research_and_trade_cycle
 
@@ -24,7 +24,6 @@ async def run_worker_loop() -> None:
     settings = get_settings()
     engine = build_engine(settings)
     session_factory = build_session_factory(engine)
-    asyncpg_pool = await create_asyncpg_pool(settings)
     await init_database(engine, session_factory, settings)
 
     stop_event = asyncio.Event()
@@ -43,7 +42,6 @@ async def run_worker_loop() -> None:
                     session_factory=session_factory,
                     settings=settings,
                     allow_live_network=True,
-                    asyncpg_pool=asyncpg_pool,
                 )
                 logger.info(
                     "Cycle %s complete: bars=%d, theses=%d, filled=%d, rejected=%d, equity=%.2f",
@@ -73,8 +71,6 @@ async def run_worker_loop() -> None:
             except TimeoutError:
                 continue
     finally:
-        if asyncpg_pool is not None:
-            await asyncpg_pool.close()
         await engine.dispose()
 
 
