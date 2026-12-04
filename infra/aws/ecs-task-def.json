@@ -1,0 +1,99 @@
+{
+  "family": "pocket-desk-engine",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "512",
+  "memory": "1024",
+  "executionRoleArn": "arn:aws:iam::ACCOUNT_ID:role/pocket-desk-ecs-execution-role",
+  "taskRoleArn": "arn:aws:iam::ACCOUNT_ID:role/pocket-desk-ecs-task-role",
+  "containerDefinitions": [
+    {
+      "name": "pocket-desk-api",
+      "image": "ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/pocket-desk-engine:latest",
+      "essential": true,
+      "portMappings": [
+        {
+          "containerPort": 8000,
+          "hostPort": 8000,
+          "protocol": "tcp"
+        }
+      ],
+      "command": ["uvicorn", "pocket_desk.api.app:app", "--host", "0.0.0.0", "--port", "8000"],
+      "environment": [
+        { "name": "ENVIRONMENT", "value": "production" },
+        { "name": "AWS_REGION", "value": "us-east-1" },
+        { "name": "S3_SNAPSHOT_BUCKET", "value": "pocket-desk-snapshots-prod" }
+      ],
+      "secrets": [
+        {
+          "name": "DATABASE_URL",
+          "valueFrom": "arn:aws:secretsmanager:us-east-1:ACCOUNT_ID:secret:pocket-desk/database-url"
+        },
+        {
+          "name": "ALPACA_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:us-east-1:ACCOUNT_ID:secret:pocket-desk/alpaca-key"
+        },
+        {
+          "name": "ALPACA_API_SECRET",
+          "valueFrom": "arn:aws:secretsmanager:us-east-1:ACCOUNT_ID:secret:pocket-desk/alpaca-secret"
+        },
+        {
+          "name": "TELEGRAM_BOT_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:us-east-1:ACCOUNT_ID:secret:pocket-desk/telegram-token"
+        }
+      ],
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""
+        ],
+        "interval": 30,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 20
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/pocket-desk-engine",
+          "awslogs-region": "us-east-1",
+          "awslogs-stream-prefix": "api"
+        }
+      }
+    },
+    {
+      "name": "pocket-desk-worker",
+      "image": "ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/pocket-desk-engine:latest",
+      "essential": true,
+      "command": ["python", "-m", "pocket_desk.worker"],
+      "environment": [
+        { "name": "ENVIRONMENT", "value": "production" },
+        { "name": "AWS_REGION", "value": "us-east-1" },
+        { "name": "WORKER_INTERVAL_SECONDS", "value": "300" },
+        { "name": "S3_SNAPSHOT_BUCKET", "value": "pocket-desk-snapshots-prod" }
+      ],
+      "secrets": [
+        {
+          "name": "DATABASE_URL",
+          "valueFrom": "arn:aws:secretsmanager:us-east-1:ACCOUNT_ID:secret:pocket-desk/database-url"
+        },
+        {
+          "name": "ALPACA_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:us-east-1:ACCOUNT_ID:secret:pocket-desk/alpaca-key"
+        },
+        {
+          "name": "ALPACA_API_SECRET",
+          "valueFrom": "arn:aws:secretsmanager:us-east-1:ACCOUNT_ID:secret:pocket-desk/alpaca-secret"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/pocket-desk-engine",
+          "awslogs-region": "us-east-1",
+          "awslogs-stream-prefix": "worker"
+        }
+      }
+    }
+  ]
+}

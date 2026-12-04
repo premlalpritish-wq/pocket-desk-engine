@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-pytest:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pocket
+          POSTGRES_PASSWORD: pocket
+          POSTGRES_DB: pocket_desk_test
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U pocket -d pocket_desk_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+
+      - name: Install project and dev dependencies
+        run: uv sync --dev
+
+      - name: Run ruff lint and format checks
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Run pytest against PostgreSQL 16 (unit, concurrency race, DDL, antislop)
+        env:
+          TEST_DATABASE_URL: postgresql+asyncpg://pocket:pocket@localhost:5432/pocket_desk_test
+          ENVIRONMENT: test
+        run: uv run pytest -v
+
+  docker-compose-smoke:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and boot full FastAPI + PostgreSQL 16 + Worker stack
+        run: docker compose up -d --build
+
+      - name: Wait for API health and verify cycle + SHA-256 ledger
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health; then
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8000/health | grep -q '"database":"postgresql"'
+          curl -fsS -X POST http://127.0.0.1:8000/api/v1/cycle/run \
+            -H "Content-Type: application/json" \
+            -d '{"tickers": ["AAPL", "MSFT"], "allow_live_network": false}'
+          curl -fsS http://127.0.0.1:8000/api/v1/audit/verify | grep -q '"verified":true'
+
+      - name: Tear down Docker Compose stack
+        if: always()
+        run: |
+          docker compose logs api worker || true
+          docker compose down -v
